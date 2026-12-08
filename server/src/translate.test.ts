@@ -278,6 +278,48 @@ describe('review fixes', () => {
   });
 });
 
+describe('the failure log line', () => {
+  async function loggedFailures(plans: Plan[]) {
+    const log = vi.fn();
+    const { done } = run(plans, { log });
+    await vi.advanceTimersByTimeAsync(10_000); // lets a hanging attempt time out
+    await done;
+    return log.mock.calls.map(([line]) => line as string).filter((line) => line.startsWith('translation_failed'));
+  }
+
+  it('names the HTTP status of a failed request', async () => {
+    const http503 = new LlmError('other', 'gemini request failed: HTTP 503', 503);
+    expect(await loggedFailures([{ error: http503 }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=other status=503 model=fast-model try=1']);
+  });
+
+  it('marks an answer without text, which has no status', async () => {
+    expect(await loggedFailures([{ pieces: [] }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=other no_text model=fast-model try=1']);
+  });
+
+  it('marks an error that has neither a status nor an empty answer', async () => {
+    expect(await loggedFailures([{ error: llmError('other') }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=other unknown model=fast-model try=1']);
+  });
+
+  it('names the model that failed, the fallback on the retry', async () => {
+    const log = vi.fn();
+    await run([{ error: llmError('rate_limit') }, { error: llmError('other') }], { log, fallbackModel: 'spare-model' }).done;
+    const failures = log.mock.calls.map(([line]) => line as string).filter((line) => line.startsWith('translation_failed'));
+    expect(failures).toEqual([
+      'translation_failed kind=rate_limit model=fast-model try=1',
+      'translation_failed kind=other unknown model=spare-model try=2',
+    ]);
+  });
+
+  it('names the status of a timeout answered by the service, unlike our own timer', async () => {
+    const http504 = new LlmError('timeout', 'gemini request failed: HTTP 504', 504);
+    expect(await loggedFailures([{ error: http504 }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=timeout status=504 model=fast-model try=1']);
+  });
+
+  it('adds nothing to a timeout of our own 10-second timer', async () => {
+    expect(await loggedFailures([{ hang: true }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=timeout model=fast-model try=1']);
+  });
+});
+
 describe('privacy', () => {
   it('logs events but never the sentence or the translation', async () => {
     const log = vi.fn();
