@@ -9,6 +9,7 @@ import { buildTranslationPrompt, type TranslationContext } from './prompts';
 const ATTEMPT_TIMEOUT_MS = 10_000;
 const RATE_LIMIT_WAIT_MS = 2000;
 const MAX_TOKENS = 300;
+const NO_TEXT = 'the model returned no text';
 
 export interface TranslateOptions {
   provider: Pick<LlmProvider, 'stream'>;
@@ -70,7 +71,7 @@ export async function translateSentence(options: TranslateOptions): Promise<void
       // A cancelled stream just ends (it does not throw), so look at why it ended.
       if (signal?.aborted) return;
       if (timedOut) throw new LlmError('timeout', 'translation attempt timed out');
-      if (!gotText) throw new LlmError('other', 'the model returned no text');
+      if (!gotText) throw new LlmError('other', NO_TEXT);
     } finally {
       clearTimeout(timer);
     }
@@ -88,7 +89,18 @@ export async function translateSentence(options: TranslateOptions): Promise<void
     } catch (error) {
       if (signal?.aborted) return;
       const failure = toLlmError('translation', error);
-      log(`translation_failed kind=${failure.kind} try=${tries}`);
+      // The HTTP status of any failed request (a 504 timeout is not our own 10-second timer),
+      // or, for the kind "other", a mark for an empty answer or an error without a status
+      // (a dropped connection, say).
+      const detail =
+        failure.status !== undefined
+          ? ` status=${failure.status}`
+          : failure.message === NO_TEXT
+            ? ' no_text'
+            : failure.kind === 'other'
+              ? ' unknown'
+              : '';
+      log(`translation_failed kind=${failure.kind}${detail} model=${model} try=${tries}`);
 
       if (failure.kind === 'auth') {
         options.onAuthError?.(); // asking again with the same key cannot help
