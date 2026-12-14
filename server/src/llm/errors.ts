@@ -9,11 +9,15 @@ export class LlmError extends Error {
     readonly kind: LlmErrorKind,
     message: string,
     readonly status?: number,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; quota?: string },
   ) {
-    super(message, options);
+    super(message, { cause: options?.cause });
     this.name = 'LlmError';
+    this.quota = options?.quota;
   }
+
+  /** The quota a 429 hit and its limit, as Gemini names them (e.g. "GenerateRequestsPerDayPerProjectPerModel-FreeTier:1000"). */
+  readonly quota?: string;
 }
 
 /**
@@ -47,7 +51,32 @@ export function toLlmError(provider: string, error: unknown): LlmError {
 
   const kind = isTimeoutByName ? 'timeout' : kindForStatus(status);
   const detail = status !== undefined ? `HTTP ${status}` : isTimeoutByName ? 'timeout' : 'unknown error';
-  return new LlmError(kind, `${provider} request failed: ${detail}`, status, { cause: error });
+  return new LlmError(kind, `${provider} request failed: ${detail}`, status, { cause: error, quota: status === 429 ? quotaOf(error) : undefined });
+}
+
+// Both fields go into a key=value log line: a space, "=" or newline could forge another field.
+const SAFE = /^[\w.-]{1,100}$/;
+
+/**
+ * Gemini's 429 body lists the exceeded quota in a QuotaFailure detail. The SDK puts the body
+ * into the error message, either alone or after "got status: …" when it came inside a stream,
+ * so the JSON is read from the first brace on.
+ */
+function quotaOf(error: unknown): string | undefined {
+  const text = (error as { message?: unknown } | null)?.message;
+  if (typeof text !== 'string' || !text.includes('{')) return undefined;
+  type Body = { error?: { details?: { violations?: { quotaId?: string; quotaValue?: string }[] }[] } };
+  let body: Body;
+  try {
+    body = JSON.parse(text.slice(text.indexOf('{'))) as Body;
+  } catch {
+    return undefined;
+  }
+  const quotas = (body.error?.details ?? [])
+    .flatMap((detail) => detail.violations ?? [])
+    .filter((violation) => SAFE.test(violation.quotaId ?? '') && SAFE.test(violation.quotaValue ?? '0'))
+    .map((violation) => (violation.quotaValue ? `${violation.quotaId}:${violation.quotaValue}` : violation.quotaId));
+  return quotas.length > 0 ? quotas.join(',') : undefined;
 }
 
 /** True for the errors thrown when a request is cancelled on purpose (not a real failure). */

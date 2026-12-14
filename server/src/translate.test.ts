@@ -292,6 +292,14 @@ describe('the failure log line', () => {
     expect(await loggedFailures([{ error: http503 }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=other status=503 model=fast-model try=1']);
   });
 
+  it('names the quota a rate limit hit, read from the SDK error', async () => {
+    const body = '{"error":{"code":429,"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"1000"}]}]}}';
+    const http429 = Object.assign(new Error(body), { status: 429 });
+    expect(await loggedFailures([{ error: http429 }, { pieces: ['Да.'] }])).toEqual([
+      'translation_failed kind=rate_limit status=429 quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier:1000 model=fast-model try=1',
+    ]);
+  });
+
   it('marks an answer without text, which has no status', async () => {
     expect(await loggedFailures([{ pieces: [] }, { pieces: ['Да.'] }])).toEqual(['translation_failed kind=other no_text model=fast-model try=1']);
   });

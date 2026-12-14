@@ -100,7 +100,8 @@ export async function translateSentence(options: TranslateOptions): Promise<void
             : failure.kind === 'other'
               ? ' unknown'
               : '';
-      log(`translation_failed kind=${failure.kind}${detail} model=${model} try=${tries}`);
+      const quota = failure.quota ? ` quota=${failure.quota}` : '';
+      log(`translation_failed kind=${failure.kind}${detail}${quota} model=${model} try=${tries}`);
 
       if (failure.kind === 'auth') {
         options.onAuthError?.(); // asking again with the same key cannot help
